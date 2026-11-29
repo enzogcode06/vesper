@@ -1568,11 +1568,11 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--accent)
   document.addEventListener("visibilitychange", function(){ if (document.hidden) memFlush(); });
 
   function memView(){ return state.memUi.view || { type:"inbox", id:"" }; }
-  function memGo(type, id){
+  function memGo(type, id, keepSelf){
     memFlush();
     state.memUi.view = { type:type, id:id || "" };
     var fid = type === "folder" ? id : type === "note" && noteOf(id) ? noteFolder(noteOf(id)) : "";
-    var eff = memEff(), cur = fid, n = 0;
+    var eff = memEff(), cur = (keepSelf && fid) ? eff[fid] : fid, n = 0;
     while (cur && n++ < 100){ state.memUi.open[cur] = true; cur = eff[cur]; }
     memMobile = true;
     save();
@@ -1649,7 +1649,7 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--accent)
           var was = v.type === "folder" && v.id === f.id;
           state.memUi.open[f.id] = was ? !open : true;
           memQuery = ""; $("mem-search").value = "";
-          memGo("folder", f.id);
+          if (was) memGo("folder", f.id, true); else memGo("folder", f.id);
         }));
         if (open){
           walk(f.id, d + 1);
