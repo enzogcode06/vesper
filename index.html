@@ -322,6 +322,13 @@ dialog::backdrop{background:rgba(8,9,10,.5)}
 .xsec{display:flex; flex-direction:column; gap:16px}
 .xsec>.rowhead h2{font-size:30px}
 .xgrid{display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:16px}
+.xagents{margin:6px 0 26px}
+.xagrid{display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px}
+.xagent .xtext{margin:4px 0 8px}
+.xalert{padding:8px 11px; border-radius:12px; background:var(--raised); font-size:.9rem; margin:6px 0}
+.xalert.urgent{background:color-mix(in srgb,#d64545 13%, var(--raised)); border-left:3px solid #d64545}
+.xafait{margin-top:10px}
+.xalist{margin:4px 0 0; padding-left:18px; color:var(--muted); font-size:.9rem; line-height:1.5}
 .xcard{background:var(--panel); border:1px solid var(--line); border-radius:20px; padding:20px 22px; display:flex; flex-direction:column; gap:12px; min-width:0}
 .xhead{display:flex; align-items:flex-start; justify-content:space-between; gap:12px}
 .xtt{display:flex; flex-direction:column; gap:6px; min-width:0}
@@ -1306,6 +1313,7 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--accent)
     window.scrollTo({ top: 0, behavior: "smooth" });
     if (tab && tab.scrollIntoView && tab.id !== "tab-reglages"){ try{ tab.scrollIntoView({ inline:"center", block:"nearest" }); }catch(e){} }
     placeInd();
+    if (tab && tab.id === "tab-bureau") agentsPull(true);
     if (tab && tab.id === "tab-calendrier") loadCalMonth();
     if (tab && tab.id === "tab-reglages") renderBackup();
   }
@@ -3297,6 +3305,7 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--accent)
       setSyncStatus(syncLabel(), "ok");
       filesSync();
       bkDaily().catch(function(){});
+      agentsPull();
     }).catch(function(err){
       var m = err.message;
       if (m === "conflict") sync.again = true;
@@ -4034,10 +4043,89 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--accent)
     return ["Demande pour Claude (depuis Vesper, onglet Bureau)", "Type : " + a.agent, "Titre : " + a.title,
             a.details ? "Détails : " + a.details : "", "Contexte : mes notes et mes cours sont dans Memoria (dépôt vesper-data)."].filter(Boolean).join("\n");
   }
+
+  // ---------- agents (Secrétaire, Professeur) : rapports et fiches déposés par Claude dans le dépôt ----------
+  // Les agents n'écrivent jamais vesper-data.json : ils déposent claude/agents/*.json et claude/fiches/*.json,
+  // et c'est l'app qui lit les rapports et range les fiches dans Memoria (IUT › Révisions).
+  var AGENT_DEFS = [["secretaire", "Secrétaire", "Mails, rappels, événements"], ["professeur", "Professeur", "Révisions, devoirs, DS"]];
+  var agentData = {}, agentBusy = false, agentLast = 0;
+  function agentFetch(path){
+    return ghFetch("/contents/" + path, "GET").then(function(j){ return JSON.parse(ghUnb64(j.content)); });
+  }
+  function revFolder(){
+    var f = folderOf("f-revisions");
+    if (f) return f;
+    var parent = "";
+    state.folders.forEach(function(x){ if (!parent && !x.parent && memNorm(folderName(x)) === "iut") parent = x.id; });
+    f = { id:"f-revisions", name:"Révisions", parent:parent, at:Date.now() };
+    state.folders.push(f);
+    return f;
+  }
+  function fichesImport(){
+    return ghFetch("/contents/claude/fiches", "GET").then(function(list){
+      var todo = (Array.isArray(list) ? list : []).filter(function(e){ return /\.json$/.test(e.name); });
+      var chain = Promise.resolve(0);
+      todo.forEach(function(e){
+        chain = chain.then(function(n){
+          var id = "fiche-" + e.name.replace(/\.json$/, "").replace(/[^\w-]/g, "");
+          if (sync.tomb[id] || state.notes.some(function(x){ return x.id === id; })) return n;
+          return agentFetch("claude/fiches/" + e.name).then(function(f){
+            if (!f || !f.title || !f.body) return n;
+            var fo = revFolder();
+            state.notes.push({ id:id, text:String(f.title).split("\n")[0] + "\n" + String(f.body), folder:fo.id, at:Date.now() });
+            return n + 1;
+          }).catch(function(){ return n; });
+        });
+      });
+      return chain;
+    }).catch(function(err){ if (err.message !== "404") throw err; return 0; });
+  }
+  function agentsPull(force){
+    if (!ghOn() || agentBusy || (!force && Date.now() - agentLast < 60000)) return Promise.resolve();
+    agentBusy = true; agentLast = Date.now();
+    var jobs = AGENT_DEFS.map(function(a){
+      return agentFetch("claude/agents/" + a[0] + ".json").then(function(d){ agentData[a[0]] = d; }).catch(function(){});
+    });
+    return Promise.all(jobs).then(fichesImport).then(function(n){
+      agentBusy = false;
+      if (n > 0){ save(); memRender(); syncNow(); }
+      var root = $("bureau-root");
+      if (root && !root.contains(document.activeElement)) renderBureau();
+    }).catch(function(){ agentBusy = false; });
+  }
+  function agentWhen(iso){
+    var t = Date.parse(iso || ""); if (!t) return "";
+    var d = new Date(t), now = new Date(), same = d.toDateString() === now.toDateString();
+    var hm = String(d.getHours()).padStart(2, "0") + "h" + String(d.getMinutes()).padStart(2, "0");
+    return same ? "aujourd'hui à " + hm : d.toLocaleDateString("fr-FR", { day:"numeric", month:"long" }) + " à " + hm;
+  }
+  function renderAgents(root){
+    var sec = el("section","xagents");
+    var h = el("div","rowhead"); h.appendChild(el("h3", null, "Tes agents")); sec.appendChild(h);
+    var wrap = el("div","xagrid");
+    AGENT_DEFS.forEach(function(a){
+      var d = agentData[a[0]], c = el("article","xcard xagent"), hd = el("div","xhead");
+      hd.appendChild(el("h4","xname", a[1])); if (d && d.generatedAt) hd.appendChild(el("span","sub", agentWhen(d.generatedAt))); c.appendChild(hd);
+      if (!d){ c.appendChild(el("p","empty xe", ghOn() ? "Pas encore de rapport. " + a[2] + "." : "Active la synchro GitHub pour recevoir ses rapports.")); wrap.appendChild(c); return; }
+      if (d.summary) c.appendChild(el("p","xtext", d.summary));
+      (d.alerts || []).slice(0, 6).forEach(function(x){
+        var r = el("div","xalert" + (x.level === "urgent" ? " urgent" : "")); r.appendChild(el("strong", null, x.title || ""));
+        if (x.detail) r.appendChild(el("span", null, " · " + x.detail)); c.appendChild(r);
+      });
+      var acts = (d.actions || []).slice(0, 8);
+      if (acts.length){
+        c.appendChild(el("div","sub xafait","Fait récemment"));
+        var ul = el("ul","xalist"); acts.forEach(function(x){ ul.appendChild(el("li", null, typeof x === "string" ? x : (x.text || ""))); }); c.appendChild(ul);
+      }
+      wrap.appendChild(c);
+    });
+    sec.appendChild(wrap); root.appendChild(sec);
+  }
   function renderBureau(){
     var root = $("bureau-root"); if (!root) return;
     root.textContent = "";
     var intro = el("p","sub xintro","Écris ici ce que tu veux déléguer à Claude. Le bouton « Copier pour Claude » prépare le message à coller dans une conversation. Quand c'est fait, note le résultat sur la carte. Le traitement automatique pendant la nuit n'est pas encore branché.");
+    renderAgents(root);
     root.appendChild(intro);
     var f = el("form","xform"), t = xInput("text", "Ce que tu veux déléguer (ex. Fiche de révision du chapitre 3)", "Titre de la demande");
     var d = el("textarea"); d.rows = 3; d.placeholder = "Détails utiles : sources, format voulu, date limite…"; d.setAttribute("aria-label", "Détails de la demande");
