@@ -322,6 +322,11 @@ dialog::backdrop{background:rgba(8,9,10,.5)}
 .xsec{display:flex; flex-direction:column; gap:16px}
 .xsec>.rowhead h2{font-size:30px}
 .xgrid{display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:16px}
+.caladd{margin-top:18px; padding-top:16px; border-top:1px solid var(--line)}
+.caladd h3{font-family:"Instrument Serif",serif; font-weight:400; font-size:1.25rem; margin:0 0 10px}
+.caladd-f{display:flex; flex-direction:column; gap:10px}
+.caladd-ad{display:flex; align-items:center; gap:8px; font-size:.92rem; color:var(--muted)}
+.caladd-msg{min-height:1.2em; margin:0}
 .xagents{margin:6px 0 26px}
 .xagrid{display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px}
 .xagent .xtext{margin:4px 0 8px}
@@ -2701,7 +2706,8 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--accent)
   // ---------- calendrier Google ----------
   var accessToken = null;
   var tokenClient = null;
-  var SCOPE = "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/drive.appdata";
+  var SCOPE = "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/drive.appdata";
+  var calWrite = false, calFlash = null;
 
   function agendaState(message, actionLabel, onAction){
     var body = $("agenda-body");
@@ -2757,6 +2763,7 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--accent)
               tokenExpiry = Date.now() + Math.max(60, (+resp.expires_in || 3600) - 120) * 1000;
               if (!state.calLinked){ state.calLinked = true; save(); }
               sync.driveOk = String(resp.scope || "").indexOf("drive.appdata") !== -1;
+              calWrite = String(resp.scope || "").indexOf("calendar.events") !== -1;
               autoMode = false;
               loadEvents(); loadCalMonth();
               syncNow();
@@ -3033,6 +3040,70 @@ input:focus,textarea:focus,select:focus{outline:none; border-color:var(--accent)
     } else {
       body.appendChild(evList(evs));
     }
+    calAddForm(body);
+  }
+
+  // ajout d'un événement dans Google Agenda (agenda principal) depuis Vesper
+  function calAddForm(body){
+    var box = el("div","caladd");
+    box.appendChild(el("h3", null, "Ajouter un événement"));
+    if (!accessToken){ box.appendChild(el("p","empty xe","Connecte ton calendrier pour en ajouter.")); body.appendChild(box); return; }
+    if (!calWrite){
+      box.appendChild(el("p","sub","Vesper n'a le droit que de lire ton agenda. Autorise l'ajout une fois : Google te redemandera ton accord."));
+      var ab = el("button","btn","Autoriser l'ajout"); ab.type = "button";
+      ab.addEventListener("click", function(){
+        if (typeof tokenClient !== "undefined" && tokenClient){ requesting = true; setTimeout(function(){ requesting = false; }, 20000); tokenClient.requestAccessToken({ prompt:"consent" }); }
+        else connectCalendar();
+      });
+      box.appendChild(ab); body.appendChild(box); return;
+    }
+    var f = el("form","xform caladd-f");
+    var t = xInput("text", "Titre (ex. Réunion BDE)", "Titre de l'événement");
+    var lc = xInput("text", "Lieu (facultatif)", "Lieu");
+    var ad = el("label","caladd-ad"), cb = el("input"); cb.type = "checkbox"; ad.appendChild(cb); ad.appendChild(document.createTextNode(" Toute la journée"));
+    var tr = el("div","xrow"), st = el("input"), en = el("input");
+    st.type = "time"; en.type = "time"; st.value = "09:00"; en.value = "10:00"; st.setAttribute("aria-label", "Début"); en.setAttribute("aria-label", "Fin");
+    tr.appendChild(st); tr.appendChild(en);
+    cb.addEventListener("change", function(){ tr.hidden = cb.checked; });
+    var go = el("button","btn","Ajouter à Google Agenda"); go.type = "submit";
+    var msg = el("p","sub caladd-msg"); msg.setAttribute("role", "status");
+    if (calFlash && Date.now() - calFlash.at < 6000) msg.textContent = calFlash.t;
+    f.appendChild(t); f.appendChild(lc); f.appendChild(ad); f.appendChild(tr); f.appendChild(go); f.appendChild(msg);
+    f.addEventListener("submit", function(e){
+      e.preventDefault();
+      var title = t.value.trim(); if (!title){ msg.textContent = "Donne un titre à l'événement."; return; }
+      var ev = { summary: title };
+      if (lc.value.trim()) ev.location = lc.value.trim();
+      var tz = (Intl.DateTimeFormat().resolvedOptions().timeZone) || "Europe/Paris";
+      if (cb.checked){
+        var sp = cal.sel.split("-"), nx = new Date(+sp[0], +sp[1] - 1, +sp[2] + 1);
+        ev.start = { date: cal.sel }; ev.end = { date: iso(nx) };
+      } else {
+        if (!st.value || !en.value || en.value <= st.value){ msg.textContent = "L'heure de fin doit être après le début."; return; }
+        ev.start = { dateTime: cal.sel + "T" + st.value + ":00", timeZone: tz };
+        ev.end = { dateTime: cal.sel + "T" + en.value + ":00", timeZone: tz };
+      }
+      go.disabled = true; msg.textContent = "Ajout en cours…";
+      fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events", {
+        method:"POST", headers:{ Authorization:"Bearer " + accessToken, "Content-Type":"application/json" }, body: JSON.stringify(ev)
+      }).then(function(r){
+        if (r.status === 401){ accessToken = null; throw new Error("auth"); }
+        if (r.status === 403){ calWrite = false; throw new Error("perm"); }
+        if (!r.ok) throw new Error("http");
+        return r.json();
+      }).then(function(){
+        calFlash = { t:"Ajouté à ton Google Agenda.", at:Date.now() };
+        cal.cache = {}; loadCalMonth(); try{ loadEvents(); }catch(_){}
+        t.value = ""; lc.value = ""; go.disabled = false; msg.textContent = calFlash.t;
+      }).catch(function(err){
+        go.disabled = false;
+        msg.textContent = err.message === "auth" ? "Session Google expirée : reconnecte-toi puis réessaie."
+          : err.message === "perm" ? "Google n'a pas autorisé l'ajout : clique sur « Autoriser l'ajout »."
+          : "L'ajout n'a pas abouti. Réessaie dans un instant.";
+        if (err.message === "auth" || err.message === "perm") renderCalDay();
+      });
+    });
+    box.appendChild(f); body.appendChild(box);
   }
 
   function loadCalMonth(){
