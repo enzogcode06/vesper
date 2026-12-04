@@ -793,6 +793,7 @@ dialog.sheet{width:100%; max-width:560px; margin:auto auto 0; padding:12px 20px 
 
 /* Réglages */
 .act{flex-wrap:wrap}
+.caladd-next{margin:-2px 0 0; color:var(--ink); font-weight:600}
 #view-reglages .form,#view-reglages .steps{max-width:none}
 #view-reglages>section{padding:24px; border-radius:28px; background:var(--panel); border:1px solid var(--line); box-shadow:var(--shadow)}
 @media (max-width:1099px){ #view-reglages>section{padding:18px; border-radius:26px} }
@@ -3267,6 +3268,14 @@ dialog.sheet{width:100%; max-width:560px; margin:auto auto 0; padding:12px 20px 
       });
   }
 
+  function endLabel(ev){
+    var a = new Date(ev.start), b = new Date(ev.end); a.setHours(0,0,0,0);
+    var bd = new Date(b); bd.setHours(0,0,0,0);
+    var d = Math.round((bd - a) / 864e5);
+    if (d <= 0) return hhmm(b);
+    if (d === 1) return hhmm(b) + " le lendemain";
+    return hhmm(b) + " le " + b.toLocaleDateString("fr-FR", { day:"numeric", month:"long" });
+  }
   function evList(evts){
     var now = new Date();
     var ol = el("ol","ev");
@@ -3295,7 +3304,7 @@ dialog.sheet{width:100%; max-width:560px; margin:auto auto 0; padding:12px 20px 
       what.appendChild(el("span","ttl", ev.title));
       var bits = [];
       if (ev.where) bits.push(ev.where);
-      if (!ev.allDay && ev.end) bits.push("jusqu'\u00e0 " + hhmm(ev.end));
+      if (!ev.allDay && ev.end) bits.push("jusqu'\u00e0 " + endLabel(ev));
       if (bits.length) what.appendChild(el("span","sub", bits.join(", ")));
       li.appendChild(what);
       ol.appendChild(li);
@@ -3464,11 +3473,22 @@ dialog.sheet{width:100%; max-width:560px; margin:auto auto 0; padding:12px 20px 
     var tr = el("div","xrow"), st = el("input"), en = el("input");
     st.type = "time"; en.type = "time"; st.value = "09:00"; en.value = "10:00"; st.setAttribute("aria-label", "Début"); en.setAttribute("aria-label", "Fin");
     tr.appendChild(st); tr.appendChild(en);
-    cb.addEventListener("change", function(){ tr.hidden = cb.checked; });
+    // une fin plus tôt que le début veut dire le lendemain (soirée, nuit) : on l'annonce sous les heures
+    var nxt = el("p","sub caladd-next"); nxt.setAttribute("aria-live", "polite"); nxt.hidden = true;
+    function nextDay(){ var sp = cal.sel.split("-"); return iso(new Date(+sp[0], +sp[1] - 1, +sp[2] + 1)); }
+    function overnight(){ return !!(st.value && en.value && en.value < st.value); }
+    function updNext(){
+      if (typeof msg !== "undefined" && msg && /heure/.test(msg.textContent)) msg.textContent = "";
+      var on = overnight() && !cb.checked;
+      nxt.hidden = !on;
+      if (on) nxt.textContent = "Se termine le lendemain, " + new Date(nextDay() + "T12:00:00").toLocaleDateString("fr-FR", { weekday:"long", day:"numeric", month:"long" }) + ", à " + en.value + ".";
+    }
+    st.addEventListener("input", updNext); en.addEventListener("input", updNext); st.addEventListener("change", updNext); en.addEventListener("change", updNext);
+    cb.addEventListener("change", function(){ tr.hidden = cb.checked; updNext(); });
     var go = el("button","btn","Ajouter à Google Agenda"); go.type = "submit";
     var msg = el("p","sub caladd-msg"); msg.setAttribute("role", "status");
     if (calFlash && Date.now() - calFlash.at < 6000) msg.textContent = calFlash.t;
-    f.appendChild(t); f.appendChild(lc); f.appendChild(ad); f.appendChild(tr); f.appendChild(go); f.appendChild(msg);
+    f.appendChild(t); f.appendChild(lc); f.appendChild(ad); f.appendChild(tr); f.appendChild(nxt); f.appendChild(go); f.appendChild(msg);
     f.addEventListener("submit", function(e){
       e.preventDefault();
       var title = t.value.trim(); if (!title){ msg.textContent = "Donne un titre à l'événement."; return; }
@@ -3479,9 +3499,10 @@ dialog.sheet{width:100%; max-width:560px; margin:auto auto 0; padding:12px 20px 
         var sp = cal.sel.split("-"), nx = new Date(+sp[0], +sp[1] - 1, +sp[2] + 1);
         ev.start = { date: cal.sel }; ev.end = { date: iso(nx) };
       } else {
-        if (!st.value || !en.value || en.value <= st.value){ msg.textContent = "L'heure de fin doit être après le début."; return; }
+        if (!st.value || !en.value){ msg.textContent = "Indique l'heure de début et l'heure de fin."; return; }
+        if (en.value === st.value){ msg.textContent = "L'heure de fin doit être différente de l'heure de début."; return; }
         ev.start = { dateTime: cal.sel + "T" + st.value + ":00", timeZone: tz };
-        ev.end = { dateTime: cal.sel + "T" + en.value + ":00", timeZone: tz };
+        ev.end = { dateTime: (overnight() ? nextDay() : cal.sel) + "T" + en.value + ":00", timeZone: tz };
       }
       go.disabled = true; msg.textContent = "Ajout en cours…";
       fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events", {
@@ -3494,7 +3515,7 @@ dialog.sheet{width:100%; max-width:560px; margin:auto auto 0; padding:12px 20px 
       }).then(function(){
         calFlash = { t:"Ajouté à ton Google Agenda.", at:Date.now() };
         cal.cache = {}; loadCalMonth(); try{ loadEvents(); }catch(_){}
-        t.value = ""; lc.value = ""; go.disabled = false; msg.textContent = calFlash.t;
+        t.value = ""; lc.value = ""; go.disabled = false; msg.textContent = calFlash.t; updNext();
       }).catch(function(err){
         go.disabled = false;
         msg.textContent = err.message === "auth" ? "Session Google expirée : reconnecte-toi puis réessaie."
